@@ -61,17 +61,37 @@ class AuthInterceptor extends QueuedInterceptor {
     ),
   );
 
+  /// Enmascara un token para diagnóstico: solo el prefijo y la longitud, nunca
+  /// el JWT completo.
+  static String _mask(String? token) {
+    if (token == null || token.isEmpty) return '<ausente>';
+    final head = token.length <= 8 ? token : token.substring(0, 8);
+    return '$head...(${token.length} chars)';
+  }
+
   @override
   Future<void> onRequest(
     RequestOptions options,
     RequestInterceptorHandler handler,
   ) async {
     // No adjuntamos token a los endpoints de auth (login/register/refresh...).
+    // Para el resto, SIEMPRE usamos el token almacenado (fuente única), de modo
+    // que ninguna petición pueda viajar con un token fijado en una variable o
+    // pasado por parámetro: el interceptor centraliza la credencial.
     if (!_isAuthEndpoint(options.path)) {
       final token = await localDataSource.getToken();
       if (token != null && token.isNotEmpty) {
         options.headers['Authorization'] = 'Bearer $token';
+      } else {
+        options.headers.remove('Authorization');
       }
+      assert(() {
+        debugPrint(
+          '[AuthInterceptor] ${options.method} ${options.path} '
+          'Authorization=${_mask(token)}',
+        );
+        return true;
+      }());
     }
     handler.next(options);
   }
@@ -104,19 +124,44 @@ class AuthInterceptor extends QueuedInterceptor {
     try {
       final newAccessToken = await _refreshTokens(refreshToken);
 
-      // Reintentar la petición original con el nuevo token.
+      // Reintentar la petición original con el nuevo token. El reintento usa
+      // `_refreshDio` (sin este interceptor), así que la credencial que viaja es
+      // exactamente la recién renovada.
       requestOptions.extra[_kRetriedFlag] = true;
       requestOptions.headers['Authorization'] = 'Bearer $newAccessToken';
+
+      assert(() {
+        debugPrint(
+          '[AuthInterceptor] refresh OK, reintentando '
+          '${requestOptions.method} ${requestOptions.path} con '
+          'Authorization=${_mask(newAccessToken)}',
+        );
+        return true;
+      }());
 
       final retryResponse = await _refreshDio.fetch<dynamic>(requestOptions);
       return handler.resolve(retryResponse);
     } on DioException catch (e) {
-      // El refresh o el reintento fallaron. Si fue el refresh el que devolvió
-      // 401 (token rotado/expirado), cerramos sesión.
-      final refreshFailedWith401 =
-          e.requestOptions.path.contains('/api/v1/auth/refresh') &&
-          e.response?.statusCode == 401;
-      if (refreshFailedWith401) {
+      final bool failedOnRefreshCall =
+          e.requestOptions.path.contains('/api/v1/auth/refresh');
+      final int? refreshStatus = e.response?.statusCode;
+
+      // Si la llamada de refresh devolvió una respuesta de "no autorizado"
+      // (401/403) o "endpoint ausente" (404), la sesión no puede renovarse:
+      // limpiamos y avisamos para redirigir al login. Los errores transitorios
+      // (5xx, timeouts, sin respuesta) NO cierran sesión: se propagan.
+      final bool sessionUnrecoverable = failedOnRefreshCall &&
+          (refreshStatus == 401 ||
+              refreshStatus == 403 ||
+              refreshStatus == 404);
+
+      debugPrint(
+        '[AuthInterceptor] Falló el refresh/reintento '
+        '(refreshCall=$failedOnRefreshCall, status=$refreshStatus, '
+        'recuperable=${!sessionUnrecoverable})',
+      );
+
+      if (sessionUnrecoverable) {
         await _handleSessionExpired();
       }
       return handler.next(err);

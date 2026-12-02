@@ -13,7 +13,9 @@ abstract class QuestionRepository {
     String apiaryId,
     List<String> order,
   );
-  Future<Either<Failure, void>> loadDefaults(String apiaryId);
+  /// Carga predeterminadas faltantes; devuelve cuántas se agregaron
+  /// (0 = el apiario ya estaba actualizado).
+  Future<Either<Failure, int>> loadDefaults(String apiaryId);
   Future<Either<Failure, List<Pregunta>>> getTemplates();
   Future<Either<Failure, HiveQuestion>> assignQuestionToHive(
     String hiveId,
@@ -22,13 +24,17 @@ abstract class QuestionRepository {
   );
   Future<Either<Failure, void>> unassignQuestionFromHive(String hiveQuestionId);
 
-  /// Elimina físicamente la asignación (y sus respuestas de monitoreo).
-  Future<Either<Failure, void>> deleteHiveQuestionPermanently(String hiveQuestionId);
-
-  /// Crea en las colmenas del apiario las preguntas activas que les falten.
-  /// Si se pasa [questionIds], solo propaga esas preguntas.
-  Future<Either<Failure, void>> syncApiaryHives(
-    String apiaryId, {
-    List<String>? questionIds,
+  /// Activa/desactiva o reordena una pregunta ya asignada a una colmena.
+  Future<Either<Failure, HiveQuestion>> updateHiveQuestion(
+    String hiveQuestionId, {
+    bool? isActive,
+    int? displayOrder,
   });
+
+  /// Sincroniza (add-only, idempotente) la colmena con las preguntas activas
+  /// del apiario. Devuelve el total tras la sincronización.
+  Future<Either<Failure, int>> syncHiveFromApiary(String hiveId);
+
+  /// Reconciliación: agrega faltantes y elimina asignaciones obsoletas.
+  Future<Either<Failure, List<HiveQuestion>>> syncHiveReconcile(String hiveId);
 }

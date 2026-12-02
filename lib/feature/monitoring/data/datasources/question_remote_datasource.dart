@@ -13,7 +13,9 @@ abstract class QuestionRemoteDataSource {
     List<String> order,
     String token,
   );
-  Future<void> loadDefaults(String apiaryId, String token);
+  /// Carga las preguntas predeterminadas que falten. Devuelve cuántas se
+  /// agregaron (0 si el apiario ya estaba actualizado).
+  Future<int> loadDefaults(String apiaryId, String token);
   Future<List<Pregunta>> getTemplates(String token);
   Future<HiveQuestion> assignQuestionToHive(
     String hiveId,
@@ -22,12 +24,25 @@ abstract class QuestionRemoteDataSource {
     String token,
   );
   Future<void> unassignQuestionFromHive(String hiveQuestionId, String token);
-  Future<void> deleteHiveQuestionPermanently(String hiveQuestionId, String token);
-  Future<void> syncApiaryHives(
-    String apiaryId,
-    String token, {
-    List<String>? questionIds,
+
+  /// Activa/desactiva o reordena una asignación de pregunta en una colmena.
+  /// PATCH /api/v1/questions/hive/{id}
+  Future<HiveQuestion> updateHiveQuestion(
+    String hiveQuestionId, {
+    bool? isActive,
+    int? displayOrder,
+    required String token,
   });
+
+  /// Sincronización add-only idempotente: trae a la colmena las preguntas
+  /// ACTIVAS del apiario que falten (sin duplicar ni borrar).
+  /// POST /api/v1/questions/hive/{id}/sync-from-apiary
+  Future<int> syncHiveFromApiary(String hiveId, String token);
+
+  /// Reconciliación: agrega faltantes y elimina asignaciones cuya pregunta de
+  /// apiario quedó inactiva/eliminada.
+  /// POST /api/v1/questions/hive/{id}/sync
+  Future<List<HiveQuestion>> syncHiveReconcile(String hiveId, String token);
 }
 
 class QuestionRemoteDataSourceImpl implements QuestionRemoteDataSource {
@@ -97,12 +112,17 @@ class QuestionRemoteDataSourceImpl implements QuestionRemoteDataSource {
   }
 
   @override
-  Future<void> loadDefaults(String apiaryId, String token) async {
+  Future<int> loadDefaults(String apiaryId, String token) async {
     try {
-      await httpClient.post(
+      final response = await httpClient.post(
         '/api/v1/questions/load_defaults/$apiaryId',
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
+      final data = response.data;
+      if (data is Map && data['added_count'] != null) {
+        return (data['added_count'] as num).toInt();
+      }
+      return 0;
     } on DioException catch (e) {
       throw Exception(
         e.response?.data['message'] ?? 'Error cargando banco de preguntas',
@@ -181,12 +201,14 @@ class QuestionRemoteDataSourceImpl implements QuestionRemoteDataSource {
     String token,
   ) async {
     try {
+      // El backend exige display_order >= 1 (Field(..., ge=1)).
+      final int safeOrder = order < 1 ? 1 : order;
       final response = await httpClient.post(
         '/api/v1/questions/hive',
         data: {
           'hive_id': hiveId,
           'apiary_question_id': apiaryQuestionId,
-          'display_order': order,
+          'display_order': safeOrder,
         },
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
@@ -219,38 +241,71 @@ class QuestionRemoteDataSourceImpl implements QuestionRemoteDataSource {
   }
 
   @override
-  Future<void> deleteHiveQuestionPermanently(
-    String hiveQuestionId,
-    String token,
-  ) async {
+  Future<HiveQuestion> updateHiveQuestion(
+    String hiveQuestionId, {
+    bool? isActive,
+    int? displayOrder,
+    required String token,
+  }) async {
     try {
-      await httpClient.delete(
+      final Map<String, dynamic> body = {};
+      if (isActive != null) body['is_active'] = isActive;
+      if (displayOrder != null) {
+        body['display_order'] = displayOrder < 1 ? 1 : displayOrder;
+      }
+      final response = await httpClient.patch(
         '/api/v1/questions/hive/$hiveQuestionId',
-        queryParameters: {'permanent': 'true'},
+        data: body,
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
+      return HiveQuestion.fromJson(response.data);
     } on DioException catch (e) {
       throw Exception(
-        e.response?.data['message'] ?? 'Error eliminando pregunta de la colmena',
+        e.response?.data['message'] ?? 'Error actualizando pregunta de colmena',
       );
     }
   }
 
   @override
-  Future<void> syncApiaryHives(
-    String apiaryId,
-    String token, {
-    List<String>? questionIds,
-  }) async {
+  Future<int> syncHiveFromApiary(String hiveId, String token) async {
     try {
-      await httpClient.post(
-        '/api/v1/questions/apiary/$apiaryId/sync-hives',
-        data: questionIds == null ? null : {'question_ids': questionIds},
+      final response = await httpClient.post(
+        '/api/v1/questions/hive/$hiveId/sync-from-apiary',
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
+      final data = response.data;
+      if (data is Map && data['total_questions'] != null) {
+        return (data['total_questions'] as num).toInt();
+      }
+      return 0;
     } on DioException catch (e) {
       throw Exception(
-        e.response?.data['message'] ?? 'Error sincronizando colmenas del apiario',
+        e.response?.data['message'] ?? 'Error sincronizando preguntas',
+      );
+    }
+  }
+
+  @override
+  Future<List<HiveQuestion>> syncHiveReconcile(
+    String hiveId,
+    String token,
+  ) async {
+    try {
+      final response = await httpClient.post(
+        '/api/v1/questions/hive/$hiveId/sync',
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+      final data = response.data;
+      final List<dynamic> list =
+          (data is Map && data['questions'] is List) ? data['questions'] : [];
+      return list
+          .map<HiveQuestion>(
+            (json) => HiveQuestion.fromJson(Map<String, dynamic>.from(json)),
+          )
+          .toList();
+    } on DioException catch (e) {
+      throw Exception(
+        e.response?.data['message'] ?? 'Error sincronizando preguntas',
       );
     }
   }

@@ -3,30 +3,48 @@ import '../../domain/entities/question_model.dart';
 import '../../domain/entities/hive_question.dart';
 import '../../domain/repositories/question_repository.dart';
 
+/// Relación entre una pregunta del banco y su asignación REAL a una colmena.
+///
+/// `isAssigned` refleja la existencia de una fila HiveQuestion en el servidor
+/// (lo que el usuario asignó), NO el estado `activa` del banco. Así, el banco
+/// y las preguntas de la colmena quedan completamente separados.
 class HiveQuestionSelection {
   final Pregunta pregunta;
-  final bool isSelected;
-  final bool isInherited; // Si viene activa del banco del apiario
+  final bool isAssigned;
   final String? hiveQuestionId;
+  final bool hiveActive;
+  final int hiveOrder;
+
+  /// `true` si la pregunta está activa como general del apiario (is_active del
+  /// banco). Sirve solo como REFERENCIA visual al configurar la colmena.
+  final bool isApiaryGeneral;
 
   HiveQuestionSelection({
     required this.pregunta,
-    required this.isSelected,
-    this.isInherited = false,
+    required this.isAssigned,
     this.hiveQuestionId,
+    this.hiveActive = false,
+    this.hiveOrder = 0,
+    this.isApiaryGeneral = false,
   });
 
   HiveQuestionSelection copyWith({
     Pregunta? pregunta,
-    bool? isSelected,
-    bool? isInherited,
+    bool? isAssigned,
     String? hiveQuestionId,
+    bool? hiveActive,
+    int? hiveOrder,
+    bool? isApiaryGeneral,
+    bool clearHiveQuestionId = false,
   }) {
     return HiveQuestionSelection(
       pregunta: pregunta ?? this.pregunta,
-      isSelected: isSelected ?? this.isSelected,
-      isInherited: isInherited ?? this.isInherited,
-      hiveQuestionId: hiveQuestionId ?? this.hiveQuestionId,
+      isAssigned: isAssigned ?? this.isAssigned,
+      hiveQuestionId:
+          clearHiveQuestionId ? null : (hiveQuestionId ?? this.hiveQuestionId),
+      hiveActive: hiveActive ?? this.hiveActive,
+      hiveOrder: hiveOrder ?? this.hiveOrder,
+      isApiaryGeneral: isApiaryGeneral ?? this.isApiaryGeneral,
     );
   }
 }
@@ -35,35 +53,56 @@ class HiveQuestionsSelectionState {
   final List<HiveQuestionSelection> selections;
   final bool isLoading;
   final bool isProcessing;
+  final bool isSyncing;
   final String? error;
+  final String? successMessage;
 
   HiveQuestionsSelectionState({
     this.selections = const [],
     this.isLoading = false,
     this.isProcessing = false,
+    this.isSyncing = false,
     this.error,
+    this.successMessage,
   });
+
+  /// Preguntas efectivamente asignadas a la colmena, ordenadas.
+  List<HiveQuestionSelection> get assigned {
+    final list = selections.where((s) => s.isAssigned).toList();
+    list.sort((a, b) => a.hiveOrder.compareTo(b.hiveOrder));
+    return list;
+  }
+
+  /// Preguntas del banco que todavía no están asignadas a la colmena.
+  List<HiveQuestionSelection> get available =>
+      selections.where((s) => !s.isAssigned).toList();
 
   HiveQuestionsSelectionState copyWith({
     List<HiveQuestionSelection>? selections,
     bool? isLoading,
     bool? isProcessing,
+    bool? isSyncing,
     String? error,
+    String? successMessage,
   }) {
     return HiveQuestionsSelectionState(
       selections: selections ?? this.selections,
       isLoading: isLoading ?? this.isLoading,
       isProcessing: isProcessing ?? this.isProcessing,
+      isSyncing: isSyncing ?? this.isSyncing,
       error: error,
+      successMessage: successMessage,
     );
   }
 }
 
-class HiveQuestionsSelectionController extends StateNotifier<HiveQuestionsSelectionState> {
+class HiveQuestionsSelectionController
+    extends StateNotifier<HiveQuestionsSelectionState> {
   final QuestionRepository _repository;
   bool _mounted = true;
 
-  HiveQuestionsSelectionController(this._repository) : super(HiveQuestionsSelectionState());
+  HiveQuestionsSelectionController(this._repository)
+      : super(HiveQuestionsSelectionState());
 
   @override
   void dispose() {
@@ -72,8 +111,8 @@ class HiveQuestionsSelectionController extends StateNotifier<HiveQuestionsSelect
   }
 
   Future<void> load(String apiaryId, String hiveId) async {
-    state = state.copyWith(isLoading: true, error: null);
-    
+    state = state.copyWith(isLoading: true, error: null, successMessage: null);
+
     final results = await Future.wait([
       _repository.getPreguntas(apiaryId),
       _repository.getHiveQuestions(hiveId),
@@ -89,146 +128,169 @@ class HiveQuestionsSelectionController extends StateNotifier<HiveQuestionsSelect
       return;
     }
     if (assignedResult.isLeft) {
-      state = state.copyWith(isLoading: false, error: assignedResult.left.message);
+      state =
+          state.copyWith(isLoading: false, error: assignedResult.left.message);
       return;
     }
 
     final bank = bankResult.right as List<Pregunta>;
     final assigned = assignedResult.right as List<HiveQuestion>;
 
-    // "Eliminar" en el backend es un soft-delete (is_active = false) de la
-    // pregunta del apiario; esas preguntas no deben mostrarse en la colmena.
-    final selections = bank.where((p) => p.activa).map((p) {
-      final match = assigned.where((a) => a.apiaryQuestionId == p.id);
-      // Una pregunta está seleccionada solo si existe una asignación ACTIVA
-      // para esta colmena. Antes se marcaba por p.activa, lo que impedía
-      // desasignar preguntas que aún no tenían registro en la colmena.
-      final bool isActiveAssigned = match.any((a) => a.isActive);
-
+    final selections = bank.map((p) {
+      final matches = assigned.where((a) => a.apiaryQuestionId == p.id);
+      final hq = matches.isNotEmpty ? matches.first : null;
       return HiveQuestionSelection(
         pregunta: p,
-        isInherited: false,
-        isSelected: isActiveAssigned,
-        hiveQuestionId: match.isNotEmpty ? match.first.id : null,
+        isAssigned: hq != null,
+        hiveQuestionId: hq?.id,
+        hiveActive: hq?.isActive ?? false,
+        hiveOrder: hq?.displayOrder ?? 0,
+        isApiaryGeneral: p.activa, // referencia: activa como general del apiario
       );
     }).toList();
-    
+
     if (_mounted) {
       state = state.copyWith(isLoading: false, selections: selections);
     }
   }
 
-  Future<void> toggleQuestion(String hiveId, HiveQuestionSelection selection) async {
-    state = state.copyWith(isProcessing: true, error: null);
-    
-    try {
-      if (selection.isSelected) {
-        // Queremos DESACTIVAR/DESASIGNAR
-        if (selection.hiveQuestionId != null) {
-          final result = await _repository.unassignQuestionFromHive(selection.hiveQuestionId!);
-          if (!_mounted) return;
-          if (result.isRight) {
-            _updateLocalSelection(selection.pregunta.id, false, null);
-          } else {
-            state = state.copyWith(isProcessing: false, error: result.left.message);
-          }
-        } else {
-          // Si no tiene hiveQuestionId pero está seleccionada (porque p.activa era true),
-          // para "desactivarla" en este hive necesitamos que el backend soporte una relación inactiva
-          // o simplemente ignoramos este caso si el backend no permite relaciones explicitamente inactivas.
-          // Por ahora, si no hay ID, no podemos desasignar algo que no existe físicamente como relación.
-          state = state.copyWith(isProcessing: false);
-        }
-      } else {
-        // Queremos ACTIVAR/ASIGNAR
-        final result = await _repository.assignQuestionToHive(
-          hiveId, 
-          selection.pregunta.id, 
-          selection.pregunta.orden
-        );
-        if (!_mounted) return;
-        if (result.isRight) {
-          _updateLocalSelection(selection.pregunta.id, true, result.right.id);
-        } else {
-          state = state.copyWith(isProcessing: false, error: result.left.message);
-        }
+  int get _nextOrder {
+    final orders =
+        state.selections.where((s) => s.isAssigned).map((s) => s.hiveOrder);
+    final maxOrder = orders.isEmpty ? 0 : orders.reduce((a, b) => a > b ? a : b);
+    return maxOrder < 1 ? 1 : maxOrder + 1;
+  }
+
+  Future<void> toggleAssigned(
+    String hiveId,
+    HiveQuestionSelection selection,
+  ) async {
+    state = state.copyWith(isProcessing: true, error: null, successMessage: null);
+
+    if (selection.isAssigned) {
+      if (selection.hiveQuestionId == null) {
+        state = state.copyWith(isProcessing: false);
+        return;
       }
-    } catch (e) {
-      if (_mounted) state = state.copyWith(error: e.toString());
-    } finally {
-      if (_mounted) state = state.copyWith(isProcessing: false);
-    }
-  }
-
-  Future<void> selectAll(String hiveId, bool select) async {
-    state = state.copyWith(isProcessing: true, error: null);
-    
-    try {
-      if (select) {
-        final toAssign = state.selections.where((s) => !s.isInherited && !s.isSelected).toList();
-        for (var s in toAssign) {
-          final result = await _repository.assignQuestionToHive(hiveId, s.pregunta.id, s.pregunta.orden);
-          if (!_mounted) return;
-          if (result.isRight) {
-            _updateLocalSelection(s.pregunta.id, true, result.right.id);
-          }
-        }
-      } else {
-        final toUnassign = state.selections.where((s) => !s.isInherited && s.isSelected).toList();
-        for (var s in toUnassign) {
-          final result = await _repository.unassignQuestionFromHive(s.hiveQuestionId!);
-          if (!_mounted) return;
-          if (result.isRight) {
-            _updateLocalSelection(s.pregunta.id, false, null);
-          }
-        }
-      }
-    } catch (e) {
-      if (_mounted) state = state.copyWith(error: e.toString());
-    } finally {
-      if (_mounted) state = state.copyWith(isProcessing: false);
-    }
-  }
-
-  /// Elimina definitivamente la asignación de la colmena (y sus respuestas).
-  /// La pregunta vuelve a quedar disponible para asignarse desde el banco.
-  Future<void> deleteQuestionPermanently(HiveQuestionSelection selection) async {
-    final hiveQuestionId = selection.hiveQuestionId;
-    if (hiveQuestionId == null) return;
-
-    state = state.copyWith(isProcessing: true, error: null);
-    final result = await _repository.deleteHiveQuestionPermanently(hiveQuestionId);
-    if (!_mounted) return;
-
-    if (result.isRight) {
-      _updateLocalSelection(selection.pregunta.id, false, null, clearId: true);
-      state = state.copyWith(isProcessing: false);
-    } else {
-      state = state.copyWith(isProcessing: false, error: result.left.message);
-    }
-  }
-
-  void _updateLocalSelection(
-    String preguntaId,
-    bool isSelected,
-    String? hiveQuestionId, {
-    bool clearId = false,
-  }) {
-    if (!_mounted) return;
-    final newList = state.selections.map((s) {
-      if (s.pregunta.id != preguntaId) return s;
-      // copyWith no puede poner null, así que se reconstruye si hay que limpiar el id.
-      return HiveQuestionSelection(
-        pregunta: s.pregunta,
-        isSelected: isSelected,
-        isInherited: s.isInherited,
-        hiveQuestionId: clearId ? null : (hiveQuestionId ?? s.hiveQuestionId),
+      final result =
+          await _repository.unassignQuestionFromHive(selection.hiveQuestionId!);
+      if (!_mounted) return;
+      result.fold(
+        (f) => state = state.copyWith(isProcessing: false, error: f.message),
+        (_) {
+          _replace(selection.pregunta.id, (s) => s.copyWith(
+                isAssigned: false,
+                hiveActive: false,
+                hiveOrder: 0,
+                clearHiveQuestionId: true,
+              ));
+          state = state.copyWith(
+            isProcessing: false,
+            successMessage: 'Pregunta quitada de la colmena',
+          );
+        },
       );
-    }).toList();
+    } else {
+      final order = selection.pregunta.orden >= 1
+          ? selection.pregunta.orden
+          : _nextOrder;
+      final result = await _repository.assignQuestionToHive(
+        hiveId,
+        selection.pregunta.id,
+        order,
+      );
+      if (!_mounted) return;
+      result.fold(
+        (f) => state = state.copyWith(isProcessing: false, error: f.message),
+        (hq) {
+          _replace(selection.pregunta.id, (s) => s.copyWith(
+                isAssigned: true,
+                hiveQuestionId: hq.id,
+                hiveActive: hq.isActive,
+                hiveOrder: hq.displayOrder,
+              ));
+          state = state.copyWith(
+            isProcessing: false,
+            successMessage: 'Pregunta añadida a la colmena',
+          );
+        },
+      );
+    }
+  }
+
+  Future<void> setHiveActive(
+    HiveQuestionSelection selection,
+    bool active,
+  ) async {
+    if (selection.hiveQuestionId == null) return;
+    state = state.copyWith(isProcessing: true, error: null, successMessage: null);
+
+    final result = await _repository.updateHiveQuestion(
+      selection.hiveQuestionId!,
+      isActive: active,
+    );
+    if (!_mounted) return;
+    result.fold(
+      (f) => state = state.copyWith(isProcessing: false, error: f.message),
+      (hq) {
+        _replace(selection.pregunta.id,
+            (s) => s.copyWith(hiveActive: hq.isActive));
+        state = state.copyWith(isProcessing: false);
+      },
+    );
+  }
+
+  /// Sincronización segura (add-only, idempotente) con las preguntas generales
+  /// (activas) del apiario: recupera las que falten sin duplicar ni borrar.
+  Future<void> syncFromApiary(String apiaryId, String hiveId) async {
+    state = state.copyWith(isSyncing: true, error: null, successMessage: null);
+    final result = await _repository.syncHiveFromApiary(hiveId);
+    if (!_mounted) return;
+    await result.fold(
+      (f) async => state = state.copyWith(isSyncing: false, error: f.message),
+      (total) async {
+        await load(apiaryId, hiveId);
+        if (_mounted) {
+          state = state.copyWith(
+            isSyncing: false,
+            successMessage: 'Sincronización completada ($total preguntas)',
+          );
+        }
+      },
+    );
+  }
+
+  /// Reconciliación: agrega faltantes y elimina asignaciones obsoletas.
+  Future<void> reconcile(String apiaryId, String hiveId) async {
+    state = state.copyWith(isSyncing: true, error: null, successMessage: null);
+    final result = await _repository.syncHiveReconcile(hiveId);
+    if (!_mounted) return;
+    await result.fold(
+      (f) async => state = state.copyWith(isSyncing: false, error: f.message),
+      (_) async {
+        await load(apiaryId, hiveId);
+        if (_mounted) {
+          state = state.copyWith(
+            isSyncing: false,
+            successMessage: 'Colmena reconciliada con el apiario',
+          );
+        }
+      },
+    );
+  }
+
+  void _replace(
+    String preguntaId,
+    HiveQuestionSelection Function(HiveQuestionSelection) update,
+  ) {
+    if (!_mounted) return;
+    final newList = state.selections
+        .map((s) => s.pregunta.id == preguntaId ? update(s) : s)
+        .toList();
     state = state.copyWith(selections: newList);
   }
 
-  void clearError() {
-    state = state.copyWith(error: null);
+  void clearMessages() {
+    state = state.copyWith(error: null, successMessage: null);
   }
 }
