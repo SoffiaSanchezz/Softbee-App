@@ -4,7 +4,11 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../providers/questions_providers.dart';
 import '../providers/hive_questions_selection_controller.dart';
+import '../widgets/add_bank_questions_sheet.dart';
 
+/// Pantalla independiente (abierta desde la gestión de colmenas) para
+/// configurar las preguntas de UNA colmena. Las preguntas se seleccionan del
+/// banco; cada colmena es independiente.
 class HiveQuestionsSelectionPage extends ConsumerStatefulWidget {
   final String apiaryId;
   final String hiveId;
@@ -18,204 +22,296 @@ class HiveQuestionsSelectionPage extends ConsumerStatefulWidget {
   });
 
   @override
-  ConsumerState<HiveQuestionsSelectionPage> createState() => _HiveQuestionsSelectionPageState();
+  ConsumerState<HiveQuestionsSelectionPage> createState() =>
+      _HiveQuestionsSelectionPageState();
 }
 
-class _HiveQuestionsSelectionPageState extends ConsumerState<HiveQuestionsSelectionPage> {
+class _HiveQuestionsSelectionPageState
+    extends ConsumerState<HiveQuestionsSelectionPage> {
+  static const Color _amarillo = Color(0xFFFBC209);
+  static const Color _naranja = Color(0xFFFF9800);
+  static const Color _ambarClaro = Color(0xFFFFF8E1);
+  static const Color _verde = Color(0xFF4CAF50);
+  static const Color _azul = Color(0xFF2196F3);
+  static const Color _amarilloOscuro = Color(0xFFF57C00);
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(hiveQuestionsSelectionProvider(widget.hiveId).notifier).load(
-        widget.apiaryId,
-        widget.hiveId,
-      );
+      ref
+          .read(hiveQuestionsSelectionProvider(widget.hiveId).notifier)
+          .load(widget.apiaryId, widget.hiveId);
     });
+  }
+
+  void _snack(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg, style: GoogleFonts.poppins()),
+        backgroundColor: isError ? Colors.red.shade600 : _verde,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(hiveQuestionsSelectionProvider(widget.hiveId));
-    final controller = ref.read(hiveQuestionsSelectionProvider(widget.hiveId).notifier);
+    final controller =
+        ref.read(hiveQuestionsSelectionProvider(widget.hiveId).notifier);
 
-    // Colores del tema Softbee
-    const Color colorAmarillo = Color(0xFFFBC209);
-    const Color colorNaranja = Color(0xFFFF9800);
-    const Color colorAmbarClaro = Color(0xFFFFF8E1);
-    const Color colorVerde = Color(0xFF4CAF50);
-
-    // Escuchar errores
     ref.listen(hiveQuestionsSelectionProvider(widget.hiveId), (prev, next) {
       if (next.error != null && next.error != prev?.error) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(next.error!), backgroundColor: Colors.red),
-        );
-        controller.clearError();
+        _snack(next.error!, isError: true);
+        controller.clearMessages();
+      } else if (next.successMessage != null &&
+          next.successMessage != prev?.successMessage) {
+        _snack(next.successMessage!);
+        controller.clearMessages();
       }
     });
 
-    final bool allSelected = state.selections.isNotEmpty && 
-                             state.selections.every((s) => s.isSelected);
+    final assigned = state.assigned;
+    final bool busy = state.isProcessing || state.isSyncing;
 
     return Scaffold(
-      backgroundColor: colorAmbarClaro,
+      backgroundColor: _ambarClaro,
       appBar: AppBar(
-        backgroundColor: colorAmarillo,
+        backgroundColor: _amarillo,
         elevation: 0,
-        title: Text(
-          'Preguntas: Colmena ${widget.hiveNumber}',
-          style: GoogleFonts.poppins(fontWeight: FontWeight.bold, color: Colors.white),
-        ),
+        title: Text('Preguntas: Colmena ${widget.hiveNumber}',
+            style: GoogleFonts.poppins(
+                fontWeight: FontWeight.bold, color: Colors.white)),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           onPressed: () => Navigator.of(context).pop(),
         ),
-      ),
-      body: state.isLoading
-          ? const Center(child: CircularProgressIndicator(color: colorNaranja))
-          : Column(
-              children: [
-                // Info y Seleccionar Todo
-                _buildHeader(allSelected, controller, colorNaranja, state.isProcessing),
-                
-                // Lista de preguntas
-                Expanded(
-                  child: state.selections.isEmpty
-                      ? _buildEmptyState(colorNaranja)
-                      : ListView.builder(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                          itemCount: state.selections.length,
-                          itemBuilder: (context, index) {
-                            final selection = state.selections[index];
-                            return _buildQuestionTile(selection, controller, colorVerde, state.isProcessing);
-                          },
-                        ),
-                ),
-              ],
-            ),
-    );
-  }
-
-  Widget _buildHeader(bool allSelected, HiveQuestionsSelectionController controller, Color color, bool isProcessing) {
-    return Container(
-      margin: const EdgeInsets.all(16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
+        actions: [
+          IconButton(
+            tooltip: 'Recargar',
+            icon: const Icon(Icons.refresh, color: Colors.white),
+            onPressed: busy
+                ? null
+                : () => controller.load(widget.apiaryId, widget.hiveId),
           ),
         ],
       ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: color.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(Icons.fact_check_rounded, color: color, size: 24),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      body: state.isLoading
+          ? const Center(child: CircularProgressIndicator(color: _naranja))
+          : state.selections.isEmpty
+              ? _buildBankEmptyState()
+              : Column(
                   children: [
-                    Text(
-                      'Configuración Personalizada',
-                      style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 15),
-                    ),
-                    Text(
-                      'Elige las preguntas para esta colmena',
-                      style: GoogleFonts.poppins(fontSize: 12, color: Colors.grey[600]),
+                    _buildToolbar(busy, controller),
+                    if (busy)
+                      const LinearProgressIndicator(
+                          minHeight: 2, color: _naranja),
+                    Expanded(
+                      child: assigned.isEmpty
+                          ? _buildNoSelectionState()
+                          : ListView(
+                              padding:
+                                  const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                              children: [
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(4, 4, 4, 8),
+                                  child: Text(
+                                    'Preguntas de esta colmena (${assigned.length})',
+                                    style: GoogleFonts.poppins(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.grey.shade600),
+                                  ),
+                                ),
+                                ...assigned.map(
+                                    (s) => _assignedTile(s, controller, busy)),
+                              ],
+                            ),
                     ),
                   ],
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          const Divider(),
-          CheckboxListTile(
-            title: Text(
-              'Seleccionar todas las preguntas',
-              style: GoogleFonts.poppins(fontWeight: FontWeight.w600, fontSize: 14),
-            ),
-            subtitle: Text(
-              'Aplica el banco completo del apiario',
-              style: GoogleFonts.poppins(fontSize: 11),
-            ),
-            value: allSelected,
-            activeColor: color,
-            onChanged: isProcessing ? null : (val) => controller.selectAll(widget.hiveId, val ?? false),
-          ),
-        ],
-      ),
-    ).animate().fadeIn().slideY(begin: -0.1, end: 0);
+    );
   }
 
-  Widget _buildQuestionTile(HiveQuestionSelection selection, HiveQuestionsSelectionController controller, Color color, bool isProcessing) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      elevation: 1,
-      child: CheckboxListTile(
-        title: Text(
-          selection.pregunta.texto,
-          style: GoogleFonts.poppins(
-            fontWeight: FontWeight.w500,
-            fontSize: 14,
-            color: selection.isSelected ? Colors.black87 : Colors.black54,
+  Widget _buildToolbar(bool busy, HiveQuestionsSelectionController controller) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: ElevatedButton.icon(
+              onPressed: busy
+                  ? null
+                  : () => showAddBankQuestionsSheet(context,
+                      apiaryId: widget.apiaryId, hiveId: widget.hiveId),
+              icon: const Icon(Icons.library_add_rounded, size: 18),
+              label: Text('Seleccionar del banco',
+                  style: GoogleFonts.poppins(
+                      fontWeight: FontWeight.w600, fontSize: 13)),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: _amarilloOscuro,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10))),
+            ),
           ),
-        ),
-        subtitle: Row(
-          children: [
-            Icon(Icons.category_outlined, size: 12, color: Colors.grey[400]),
-            const SizedBox(width: 4),
-            Text(
-              selection.pregunta.categoria ?? 'General',
-              style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey[500]),
-            ),
-            const SizedBox(width: 12),
-            Icon(Icons.input_rounded, size: 12, color: Colors.grey[400]),
-            const SizedBox(width: 4),
-            Text(
-              selection.pregunta.tipoRespuesta,
-              style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey[500]),
-            ),
-          ],
-        ),
-        value: selection.isSelected,
-        activeColor: color,
-        onChanged: isProcessing ? null : (_) => controller.toggleQuestion(widget.hiveId, selection),
+          const SizedBox(width: 8),
+          ElevatedButton.icon(
+            onPressed: busy
+                ? null
+                : () =>
+                    controller.syncFromApiary(widget.apiaryId, widget.hiveId),
+            icon: busy
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.sync, size: 16),
+            label: Text('Sincronizar',
+                style: GoogleFonts.poppins(
+                    fontSize: 12, fontWeight: FontWeight.w600)),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: _azul,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10))),
+          ),
+          const SizedBox(width: 6),
+          IconButton(
+            tooltip: 'Sincronizar y limpiar obsoletas',
+            onPressed: busy
+                ? null
+                : () => controller.reconcile(widget.apiaryId, widget.hiveId),
+            icon: const Icon(Icons.cleaning_services_rounded),
+            style: IconButton.styleFrom(
+                backgroundColor: _naranja.withOpacity(0.12),
+                foregroundColor: _naranja),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildEmptyState(Color color) {
+  Widget _assignedTile(HiveQuestionSelection s,
+      HiveQuestionsSelectionController controller, bool busy) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      elevation: 1,
+      color: s.hiveActive ? Colors.green[50] : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+            color: s.hiveActive
+                ? _verde.withOpacity(0.3)
+                : Colors.grey.withOpacity(0.15)),
+      ),
+      child: ListTile(
+        title: Text(s.pregunta.texto,
+            style: GoogleFonts.poppins(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: s.hiveActive ? Colors.green[900] : Colors.black87)),
+        subtitle: Text(
+            '${s.pregunta.categoria ?? "General"} • ${s.pregunta.tipoRespuesta}'
+            '${s.hiveActive ? "" : " • inactiva"}',
+            style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey[600])),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Switch(
+              value: s.hiveActive,
+              activeColor: _verde,
+              onChanged: busy ? null : (v) => controller.setHiveActive(s, v),
+            ),
+            IconButton(
+              tooltip: 'Quitar de la colmena',
+              icon: const Icon(Icons.remove_circle_outline,
+                  color: Colors.redAccent),
+              onPressed:
+                  busy ? null : () => controller.toggleAssigned(widget.hiveId, s),
+            ),
+          ],
+        ),
+      ),
+    ).animate().fadeIn(duration: 200.ms);
+  }
+
+  Widget _buildBankEmptyState() {
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.quiz_outlined, size: 64, color: color.withOpacity(0.3)),
-          const SizedBox(height: 16),
-          Text(
-            'No hay preguntas en el banco del apiario',
-            style: GoogleFonts.poppins(color: Colors.grey[600]),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Ve a la gestión del apiario para agregar preguntas',
-            style: GoogleFonts.poppins(fontSize: 12, color: Colors.grey[400]),
-          ),
-        ],
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.inventory_2_outlined,
+                size: 64, color: _naranja.withOpacity(0.4)),
+            const SizedBox(height: 16),
+            Text('El banco del apiario está vacío',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.poppins(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.black87)),
+            const SizedBox(height: 8),
+            Text(
+                'Agrega preguntas al banco del apiario para poder seleccionarlas en esta colmena.',
+                textAlign: TextAlign.center,
+                style:
+                    GoogleFonts.poppins(fontSize: 13, color: Colors.grey[600])),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNoSelectionState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.playlist_add_check_circle_outlined,
+                size: 64, color: _naranja.withOpacity(0.4)),
+            const SizedBox(height: 16),
+            Text('No tienes preguntas seleccionadas',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.poppins(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.black87)),
+            const SizedBox(height: 8),
+            Text(
+                'Revisa el banco de preguntas y selecciona las que quieres utilizar en esta colmena. También puedes traer las generales del apiario con "Sincronizar".',
+                textAlign: TextAlign.center,
+                style:
+                    GoogleFonts.poppins(fontSize: 13, color: Colors.grey[600])),
+            const SizedBox(height: 20),
+            ElevatedButton.icon(
+              onPressed: () => showAddBankQuestionsSheet(context,
+                  apiaryId: widget.apiaryId, hiveId: widget.hiveId),
+              icon: const Icon(Icons.library_add_rounded, size: 18),
+              label: Text('Seleccionar del banco',
+                  style: GoogleFonts.poppins(fontWeight: FontWeight.w600)),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: _amarilloOscuro,
+                  foregroundColor: Colors.white,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10))),
+            ),
+          ],
+        ),
       ),
     );
   }
