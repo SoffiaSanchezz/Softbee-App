@@ -33,12 +33,20 @@ class ApiaryRemoteDataSourceImpl implements ApiaryRemoteDataSource {
     try {
       final response = await httpClient.get(
         '/api/v1/apiaries',
+        queryParameters: {'limit': 100},
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
 
       if (response.statusCode == 200) {
-        final List<dynamic> apiariesJson = response.data;
-        return apiariesJson.map((json) => Apiary.fromJson(json)).toList();
+        // El backend devuelve {items, total, limit, offset}; se acepta
+        // tambien una lista simple por compatibilidad.
+        final data = response.data;
+        final List<dynamic> apiariesJson = data is Map
+            ? (data['items'] as List<dynamic>? ?? const [])
+            : data as List<dynamic>;
+        return apiariesJson
+            .map((json) => Apiary.fromJson(json as Map<String, dynamic>))
+            .toList();
       } else {
         throw Exception(
           response.data['message'] ?? 'Error al obtener apiarios',

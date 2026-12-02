@@ -51,13 +51,19 @@ class BeehiveRemoteDataSourceImpl implements BeehiveRemoteDataSource {
     try {
       final response = await httpClient.get(
         '/api/v1/beehives/apiary/$apiaryId',
+        queryParameters: {'limit': 100},
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
 
       if (response.statusCode == 200) {
-        final List<dynamic> beehivesJson = response.data is String
-            ? json.decode(response.data) as List<dynamic>
-            : response.data as List<dynamic>;
+        // El backend devuelve {items, total, limit, offset}; se acepta
+        // tambien una lista simple por compatibilidad.
+        final data = response.data is String
+            ? json.decode(response.data)
+            : response.data;
+        final List<dynamic> beehivesJson = data is Map
+            ? (data['items'] as List<dynamic>? ?? const [])
+            : data as List<dynamic>;
         return beehivesJson
             .map((item) => Beehive.fromJson(item as Map<String, dynamic>))
             .toList();

@@ -96,14 +96,19 @@ class HiveQuestionsSelectionController extends StateNotifier<HiveQuestionsSelect
     final bank = bankResult.right as List<Pregunta>;
     final assigned = assignedResult.right as List<HiveQuestion>;
 
-    final selections = bank.map((p) {
+    // "Eliminar" en el backend es un soft-delete (is_active = false) de la
+    // pregunta del apiario; esas preguntas no deben mostrarse en la colmena.
+    final selections = bank.where((p) => p.activa).map((p) {
       final match = assigned.where((a) => a.apiaryQuestionId == p.id);
-      final bool isInherited = p.activa; 
-      
+      // Una pregunta está seleccionada solo si existe una asignación ACTIVA
+      // para esta colmena. Antes se marcaba por p.activa, lo que impedía
+      // desasignar preguntas que aún no tenían registro en la colmena.
+      final bool isActiveAssigned = match.any((a) => a.isActive);
+
       return HiveQuestionSelection(
         pregunta: p,
-        isInherited: isInherited,
-        isSelected: isInherited || match.isNotEmpty,
+        isInherited: false,
+        isSelected: isActiveAssigned,
         hiveQuestionId: match.isNotEmpty ? match.first.id : null,
       );
     }).toList();
@@ -185,16 +190,40 @@ class HiveQuestionsSelectionController extends StateNotifier<HiveQuestionsSelect
     }
   }
 
-  void _updateLocalSelection(String preguntaId, bool isSelected, String? hiveQuestionId) {
+  /// Elimina definitivamente la asignación de la colmena (y sus respuestas).
+  /// La pregunta vuelve a quedar disponible para asignarse desde el banco.
+  Future<void> deleteQuestionPermanently(HiveQuestionSelection selection) async {
+    final hiveQuestionId = selection.hiveQuestionId;
+    if (hiveQuestionId == null) return;
+
+    state = state.copyWith(isProcessing: true, error: null);
+    final result = await _repository.deleteHiveQuestionPermanently(hiveQuestionId);
+    if (!_mounted) return;
+
+    if (result.isRight) {
+      _updateLocalSelection(selection.pregunta.id, false, null, clearId: true);
+      state = state.copyWith(isProcessing: false);
+    } else {
+      state = state.copyWith(isProcessing: false, error: result.left.message);
+    }
+  }
+
+  void _updateLocalSelection(
+    String preguntaId,
+    bool isSelected,
+    String? hiveQuestionId, {
+    bool clearId = false,
+  }) {
     if (!_mounted) return;
     final newList = state.selections.map((s) {
-      if (s.pregunta.id == preguntaId) {
-        return s.copyWith(
-          isSelected: isSelected,
-          hiveQuestionId: hiveQuestionId,
-        );
-      }
-      return s;
+      if (s.pregunta.id != preguntaId) return s;
+      // copyWith no puede poner null, así que se reconstruye si hay que limpiar el id.
+      return HiveQuestionSelection(
+        pregunta: s.pregunta,
+        isSelected: isSelected,
+        isInherited: s.isInherited,
+        hiveQuestionId: clearId ? null : (hiveQuestionId ?? s.hiveQuestionId),
+      );
     }).toList();
     state = state.copyWith(selections: newList);
   }

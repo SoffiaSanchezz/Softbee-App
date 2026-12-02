@@ -191,8 +191,7 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
 
   void _askForHive() {
     state = state.copyWith(step: MonitoringStep.selectHive);
-    final hiveNumbers = state.availableHives.map((h) => h.beehiveNumber.toString()).join(", ");
-    _speak("Dime el número de la colmena. Las disponibles son: $hiveNumbers.");
+    _speak("Dime el número de la colmena.");
   }
 
   Future<void> _speak(String text) async {

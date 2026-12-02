@@ -22,6 +22,12 @@ abstract class QuestionRemoteDataSource {
     String token,
   );
   Future<void> unassignQuestionFromHive(String hiveQuestionId, String token);
+  Future<void> deleteHiveQuestionPermanently(String hiveQuestionId, String token);
+  Future<void> syncApiaryHives(
+    String apiaryId,
+    String token, {
+    List<String>? questionIds,
+  });
 }
 
 class QuestionRemoteDataSourceImpl implements QuestionRemoteDataSource {
@@ -198,13 +204,53 @@ class QuestionRemoteDataSourceImpl implements QuestionRemoteDataSource {
     String token,
   ) async {
     try {
-      await httpClient.delete(
+      // Desactivación lógica: el registro se conserva para que la sincronización
+      // con el apiario no vuelva a crear la asignación.
+      await httpClient.patch(
         '/api/v1/questions/hive/$hiveQuestionId',
+        data: {'is_active': false},
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
     } on DioException catch (e) {
       throw Exception(
         e.response?.data['message'] ?? 'Error desasignando pregunta',
+      );
+    }
+  }
+
+  @override
+  Future<void> deleteHiveQuestionPermanently(
+    String hiveQuestionId,
+    String token,
+  ) async {
+    try {
+      await httpClient.delete(
+        '/api/v1/questions/hive/$hiveQuestionId',
+        queryParameters: {'permanent': 'true'},
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+    } on DioException catch (e) {
+      throw Exception(
+        e.response?.data['message'] ?? 'Error eliminando pregunta de la colmena',
+      );
+    }
+  }
+
+  @override
+  Future<void> syncApiaryHives(
+    String apiaryId,
+    String token, {
+    List<String>? questionIds,
+  }) async {
+    try {
+      await httpClient.post(
+        '/api/v1/questions/apiary/$apiaryId/sync-hives',
+        data: questionIds == null ? null : {'question_ids': questionIds},
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+    } on DioException catch (e) {
+      throw Exception(
+        e.response?.data['message'] ?? 'Error sincronizando colmenas del apiario',
       );
     }
   }

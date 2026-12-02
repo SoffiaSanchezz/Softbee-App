@@ -19,12 +19,20 @@ class QuestionsController extends StateNotifier<QuestionsState> {
     );
   }
 
-  Future<void> createPregunta(Pregunta pregunta) async {
+  Future<bool> createPregunta(Pregunta pregunta) async {
     final result = await _repository.createPregunta(pregunta);
-    result.fold(
-      (failure) => state = state.copyWith(error: failure.message),
-      (_) => fetchPreguntas(pregunta.apiarioId),
-    );
+    if (result.isLeft) {
+      state = state.copyWith(error: result.left.message);
+      return false;
+    }
+    // Propaga SOLO la nueva pregunta a las colmenas (no bloquea si falla).
+    // Offline el id es temporal y no se puede propagar todavía.
+    final created = result.right;
+    if (!created.id.startsWith('temp_')) {
+      await _repository.syncApiaryHives(pregunta.apiarioId, questionIds: [created.id]);
+    }
+    await fetchPreguntas(pregunta.apiarioId);
+    return true;
   }
 
   Future<void> updatePregunta(Pregunta pregunta) async {
@@ -51,14 +59,26 @@ class QuestionsController extends StateNotifier<QuestionsState> {
     );
   }
 
-  Future<void> loadDefaults(String apiaryId) async {
+  Future<bool> loadDefaults(String apiaryId) async {
+    final previousIds = state.preguntas.map((p) => p.id).toSet();
     state = state.copyWith(isLoading: true, error: null);
     final result = await _repository.loadDefaults(apiaryId);
-    result.fold(
-      (failure) =>
-          state = state.copyWith(isLoading: false, error: failure.message),
-      (_) => fetchPreguntas(apiaryId),
-    );
+    if (result.isLeft) {
+      state = state.copyWith(isLoading: false, error: result.left.message);
+      return false;
+    }
+    await fetchPreguntas(apiaryId);
+
+    // Propaga SOLO las preguntas recién importadas, para no volver a crear
+    // asignaciones que el usuario eliminó definitivamente en una colmena.
+    final newIds = state.preguntas
+        .map((p) => p.id)
+        .where((id) => !previousIds.contains(id))
+        .toList();
+    if (newIds.isNotEmpty) {
+      await _repository.syncApiaryHives(apiaryId, questionIds: newIds);
+    }
+    return true;
   }
 
   Future<void> fetchTemplates() async {

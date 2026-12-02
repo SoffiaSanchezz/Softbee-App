@@ -12,6 +12,8 @@ class Pregunta extends Equatable {
   final int? max;
   final int orden;
   final bool activa;
+  /// Identificador lógico del backend (ej: presencia_reina). Evita duplicar plantillas.
+  final String? questionId;
 
   const Pregunta({
     required this.id,
@@ -25,6 +27,7 @@ class Pregunta extends Equatable {
     this.max,
     required this.orden,
     this.activa = true,
+    this.questionId,
   });
 
   factory Pregunta.fromJson(Map<String, dynamic> json) {
@@ -56,6 +59,7 @@ class Pregunta extends Equatable {
           (json['orden'] as num?)?.toInt() ??
           0,
       activa: json['is_active'] ?? json['activa'] ?? true,
+      questionId: json['question_id']?.toString(),
     );
   }
 
@@ -71,6 +75,10 @@ class Pregunta extends Equatable {
 
     if (id.isNotEmpty) {
       data['id'] = id;
+    }
+
+    if (questionId != null && questionId!.isNotEmpty) {
+      data['question_id'] = questionId;
     }
 
     if (categoria != null && categoria!.isNotEmpty) {
@@ -102,6 +110,7 @@ class Pregunta extends Equatable {
     int? max,
     int? orden,
     bool? activa,
+    String? questionId,
   }) {
     return Pregunta(
       id: id ?? this.id,
@@ -115,6 +124,7 @@ class Pregunta extends Equatable {
       max: max ?? this.max,
       orden: orden ?? this.orden,
       activa: activa ?? this.activa,
+      questionId: questionId ?? this.questionId,
     );
   }
 
@@ -131,5 +141,6 @@ class Pregunta extends Equatable {
     max,
     orden,
     activa,
+    questionId,
   ];
 }

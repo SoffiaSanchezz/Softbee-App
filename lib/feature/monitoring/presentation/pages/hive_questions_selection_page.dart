@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../providers/questions_providers.dart';
 import '../providers/hive_questions_selection_controller.dart';
+import '../widgets/monitoring_widgets.dart';
 
 class HiveQuestionsSelectionPage extends ConsumerStatefulWidget {
   final String apiaryId;
@@ -194,6 +195,18 @@ class _HiveQuestionsSelectionPageState extends ConsumerState<HiveQuestionsSelect
         ),
         value: selection.isSelected,
         activeColor: color,
+        controlAffinity: ListTileControlAffinity.leading,
+        // Solo se puede eliminar si la colmena tiene registro de la asignación.
+        secondary: selection.hiveQuestionId == null || isProcessing
+            ? null
+            : IconButton(
+                tooltip: 'Eliminar definitivamente de la colmena',
+                icon: const Icon(Icons.delete_forever_rounded, color: Colors.redAccent),
+                onPressed: () async {
+                  final ok = await confirmPermanentHiveQuestionDelete(context, selection.pregunta.texto);
+                  if (ok) await controller.deleteQuestionPermanently(selection);
+                },
+              ),
         onChanged: isProcessing ? null : (_) => controller.toggleQuestion(widget.hiveId, selection),
       ),
     );

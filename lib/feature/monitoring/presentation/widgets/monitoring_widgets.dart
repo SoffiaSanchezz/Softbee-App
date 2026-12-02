@@ -2,6 +2,38 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
+/// Pide confirmación antes de eliminar definitivamente una pregunta de una
+/// colmena. Devuelve true si el usuario confirma.
+Future<bool> confirmPermanentHiveQuestionDelete(
+  BuildContext context,
+  String questionText,
+) async {
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Eliminar de la colmena'),
+      content: Text(
+        '¿Eliminar definitivamente "$questionText" de esta colmena?\n\n'
+        'También se borrarán las respuestas de monitoreo de esta pregunta en '
+        'esta colmena. Esta acción no se puede deshacer.\n\n'
+        'Si solo quieres dejar de usarla, desmárcala para desactivarla.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Cancelar'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+          child: const Text('Eliminar', style: TextStyle(color: Colors.white)),
+        ),
+      ],
+    ),
+  );
+  return result ?? false;
+}
+
 class EnhancedCardWidget extends StatelessWidget {
   final String title;
   final String? subtitle;

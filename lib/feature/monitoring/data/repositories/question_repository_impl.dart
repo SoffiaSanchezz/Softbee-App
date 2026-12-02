@@ -359,4 +359,43 @@ class QuestionRepositoryImpl implements QuestionRepository {
       return Left(CacheFailure('No se puede desasignar pregunta sin conexión'));
     }
   }
+
+  @override
+  Future<Either<Failure, void>> deleteHiveQuestionPermanently(
+    String hiveQuestionId,
+  ) async {
+    if (!await networkInfo.isConnected) {
+      return Left(CacheFailure('No se puede eliminar la pregunta sin conexión'));
+    }
+    try {
+      final token = await localDataSource.getToken();
+      if (token == null) return const Left(AuthFailure('No token found'));
+      await remoteDataSource.deleteHiveQuestionPermanently(hiveQuestionId, token);
+      return const Right(null);
+    } catch (e) {
+      return Left(ServerFailure(e.toString()));
+    }
+  }
+
+  @override
+  Future<Either<Failure, void>> syncApiaryHives(
+    String apiaryId, {
+    List<String>? questionIds,
+  }) async {
+    if (!await networkInfo.isConnected) {
+      return Left(CacheFailure('No se pueden sincronizar las colmenas sin conexión'));
+    }
+    try {
+      final token = await localDataSource.getToken();
+      if (token == null) return const Left(AuthFailure('No token found'));
+      await remoteDataSource.syncApiaryHives(
+        apiaryId,
+        token,
+        questionIds: questionIds,
+      );
+      return const Right(null);
+    } catch (e) {
+      return Left(ServerFailure(e.toString()));
+    }
+  }
 }

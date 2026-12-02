@@ -21,4 +21,14 @@ abstract class QuestionRepository {
     int order,
   );
   Future<Either<Failure, void>> unassignQuestionFromHive(String hiveQuestionId);
+
+  /// Elimina físicamente la asignación (y sus respuestas de monitoreo).
+  Future<Either<Failure, void>> deleteHiveQuestionPermanently(String hiveQuestionId);
+
+  /// Crea en las colmenas del apiario las preguntas activas que les falten.
+  /// Si se pasa [questionIds], solo propaga esas preguntas.
+  Future<Either<Failure, void>> syncApiaryHives(
+    String apiaryId, {
+    List<String>? questionIds,
+  });
 }

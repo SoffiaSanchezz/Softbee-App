@@ -60,6 +60,25 @@ class _QuestionsManagementScreenState
     final questionsState = ref.watch(questionsControllerProvider);
     final beehiveState = ref.watch(beehiveControllerProvider);
 
+    // Muestra los errores de preguntas (antes se descartaban en silencio).
+    ref.listen<QuestionsState>(questionsControllerProvider, (prev, next) {
+      if (next.error != null && next.error != prev?.error) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(next.error!), backgroundColor: Colors.red),
+        );
+      }
+    });
+
+    if (selectedHiveId != null) {
+      ref.listen<HiveQuestionsSelectionState>(hiveQuestionsSelectionProvider(selectedHiveId!), (prev, next) {
+        if (next.error != null && next.error != prev?.error) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(next.error!), backgroundColor: Colors.red),
+          );
+        }
+      });
+    }
+
     return Scaffold(
       backgroundColor: colorAmbarClaro,
       appBar: AppBar(
@@ -238,6 +257,7 @@ class _QuestionsManagementScreenState
 
   Widget _buildAssignmentCard(HiveQuestionSelection selection, HiveQuestionsSelectionController controller) {
     final bool isHeredada = selection.isInherited;
+    final hiveState = ref.watch(hiveQuestionsSelectionProvider(selectedHiveId!));
     
     return Card(
       margin: const EdgeInsets.only(bottom: 6),
@@ -270,11 +290,31 @@ class _QuestionsManagementScreenState
                 child: const Text('AUTOMÁTICA', style: TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.bold)),
               ),
             ],
+            if (!selection.isSelected && selection.hiveQuestionId != null) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(color: Colors.grey, borderRadius: BorderRadius.circular(4)),
+                child: const Text('DESACTIVADA', style: TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.bold)),
+              ),
+            ],
           ],
         ),
         value: selection.isSelected,
         activeColor: isHeredada ? colorAzulHeredado : colorVerde,
-        onChanged: isHeredada ? null : (_) => controller.toggleQuestion(selectedHiveId!, selection),
+        controlAffinity: ListTileControlAffinity.leading,
+        // Solo se puede eliminar si la colmena tiene registro de la asignación.
+        secondary: selection.hiveQuestionId == null || hiveState.isProcessing
+            ? null
+            : IconButton(
+                tooltip: 'Eliminar definitivamente de la colmena',
+                icon: const Icon(Icons.delete_forever_rounded, color: Colors.redAccent),
+                onPressed: () async {
+                  final ok = await confirmPermanentHiveQuestionDelete(context, selection.pregunta.texto);
+                  if (ok) await controller.deleteQuestionPermanently(selection);
+                },
+              ),
+        onChanged: isHeredada || hiveState.isProcessing ? null : (_) => controller.toggleQuestion(selectedHiveId!, selection),
       ),
     ).animate().fadeIn(duration: 200.ms);
   }
@@ -530,10 +570,14 @@ class _QuestionsManagementScreenState
   void _showQuestionBankDialog() {
     showDialog(
       context: context,
-      builder: (context) {
+      builder: (dialogContext) => Consumer(builder: (context, ref, _) {
         final state = ref.watch(questionsControllerProvider);
         final existingTexts = state.preguntas.map((p) => p.texto.trim().toLowerCase()).toSet();
-        final missingTemplates = state.templates.where((t) => !existingTexts.contains(t.texto.trim().toLowerCase())).toList();
+        final existingKeys = state.preguntas.map((p) => p.questionId).whereType<String>().toSet();
+        bool isImported(Pregunta t) =>
+            (t.questionId != null && existingKeys.contains(t.questionId)) ||
+            existingTexts.contains(t.texto.trim().toLowerCase());
+        final missingTemplates = state.templates.where((t) => !isImported(t)).toList();
 
         return Dialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
@@ -562,9 +606,14 @@ class _QuestionsManagementScreenState
                       SizedBox(
                         width: double.infinity,
                         child: ElevatedButton.icon(
-                          onPressed: missingTemplates.isEmpty ? null : () {
-                            ref.read(questionsControllerProvider.notifier).loadDefaults(widget.apiaryId);
+                          onPressed: missingTemplates.isEmpty ? null : () async {
+                            final messenger = ScaffoldMessenger.of(this.context);
+                            final count = missingTemplates.length;
                             Navigator.pop(context);
+                            final ok = await ref.read(questionsControllerProvider.notifier).loadDefaults(widget.apiaryId);
+                            if (ok) {
+                              messenger.showSnackBar(SnackBar(content: Text('Se importaron $count preguntas')));
+                            }
                           },
                           icon: const Icon(Icons.auto_awesome),
                           label: Text(missingTemplates.isEmpty ? 'Apiario Completo' : 'Importar ${missingTemplates.length} Nuevas'),
@@ -581,7 +630,7 @@ class _QuestionsManagementScreenState
                     separatorBuilder: (context, index) => const Divider(height: 1),
                     itemBuilder: (context, idx) {
                       final template = state.templates[idx];
-                      final bool exists = existingTexts.contains(template.texto.trim().toLowerCase());
+                      final bool exists = isImported(template);
                       return ListTile(
                         leading: Container(padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: exists ? Colors.grey[100] : colorVerde.withOpacity(0.1), shape: BoxShape.circle), child: Icon(exists ? Icons.check : Icons.add, color: exists ? Colors.grey : colorVerde, size: 20)),
                         title: Text(template.texto, style: TextStyle(color: exists ? Colors.grey : Colors.black87, fontSize: 14, fontWeight: FontWeight.w500)),
@@ -598,7 +647,7 @@ class _QuestionsManagementScreenState
             ),
           ),
         );
-      },
+      }),
     );
   }
 
