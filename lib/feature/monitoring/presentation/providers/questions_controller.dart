@@ -51,13 +51,23 @@ class QuestionsController extends StateNotifier<QuestionsState> {
     );
   }
 
-  Future<void> loadDefaults(String apiaryId) async {
+  /// Carga las preguntas predeterminadas faltantes.
+  ///
+  /// Devuelve el número de preguntas agregadas (0 = el apiario ya estaba
+  /// actualizado) o `null` si ocurrió un error. En éxito refresca la lista.
+  Future<int?> loadDefaults(String apiaryId) async {
     state = state.copyWith(isLoading: true, error: null);
     final result = await _repository.loadDefaults(apiaryId);
-    result.fold(
-      (failure) =>
-          state = state.copyWith(isLoading: false, error: failure.message),
-      (_) => fetchPreguntas(apiaryId),
+    return await result.fold(
+      (failure) async {
+        state = state.copyWith(isLoading: false, error: failure.message);
+        return null;
+      },
+      (addedCount) async {
+        // Refresca el banco tras la carga (también deja isLoading en false).
+        await fetchPreguntas(apiaryId);
+        return addedCount;
+      },
     );
   }
 
