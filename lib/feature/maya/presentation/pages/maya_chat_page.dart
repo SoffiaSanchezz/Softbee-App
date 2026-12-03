@@ -78,10 +78,17 @@ class _MayaChatPageState extends ConsumerState<MayaChatPage> {
 
   @override
   void dispose() {
+    _isTtsEnabled = false;
+    _speech.cancel();
+    _flutterTts.stop();
     _messageController.dispose();
     _scrollController.dispose();
-    _flutterTts.stop();
     super.dispose();
+  }
+
+  void _toggleTts() {
+    setState(() => _isTtsEnabled = !_isTtsEnabled);
+    if (!_isTtsEnabled) _flutterTts.stop();
   }
 
   void _scrollToBottom() {
@@ -109,10 +116,11 @@ class _MayaChatPageState extends ConsumerState<MayaChatPage> {
         var status = await Permission.microphone.status;
         if (status.isDenied) {
           status = await Permission.microphone.request();
-          if (!status.isGranted) return;
+          if (!mounted || !status.isGranted) return;
         }
       }
 
+      if (!mounted) return;
       bool available = await _speech.initialize(
         onStatus: (val) {
           if (val == 'done' || val == 'notListening') {
@@ -123,16 +131,20 @@ class _MayaChatPageState extends ConsumerState<MayaChatPage> {
           if (mounted) setState(() => _isListening = false);
         },
       );
+      if (!mounted) return;
       if (available) {
         setState(() => _isListening = true);
         _speech.listen(
-          onResult: (val) => setState(() {
-            _messageController.text = val.recognizedWords;
-            if (val.finalResult) {
-              _isListening = false;
-              _handleSend();
-            }
-          }),
+          onResult: (val) {
+            if (!mounted) return;
+            setState(() {
+              _messageController.text = val.recognizedWords;
+              if (val.finalResult) {
+                _isListening = false;
+                _handleSend();
+              }
+            });
+          },
         );
       }
     } else {
@@ -194,7 +206,7 @@ class _MayaChatPageState extends ConsumerState<MayaChatPage> {
               _isTtsEnabled ? Icons.volume_up : Icons.volume_off,
               color: Colors.white,
             ),
-            onPressed: () => setState(() => _isTtsEnabled = !_isTtsEnabled),
+            onPressed: _toggleTts,
           ),
         ],
       ),

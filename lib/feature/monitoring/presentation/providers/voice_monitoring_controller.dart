@@ -6,7 +6,6 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'voice_monitoring_state.dart';
-import '../../domain/entities/hive_answer.dart';
 import '../../domain/entities/hive_question.dart';
 import '../../domain/repositories/question_repository.dart';
 import '../../domain/repositories/answer_repository.dart';
@@ -22,7 +21,6 @@ import '../../domain/entities/question_model.dart';
 
 final voiceMonitoringControllerProvider =
     StateNotifierProvider.autoDispose<VoiceMonitoringController, VoiceMonitoringState>((ref) {
-  ref.keepAlive();
   final questionRepo = ref.read(questionRepositoryProvider);
   final answerRepo = ref.read(answerRepositoryProvider);
   final beehiveRepo = ref.read(beehiveRepositoryProvider);
@@ -49,6 +47,7 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
   late AudioPlayer _audioPlayer;
   bool _speechInitialized = false;
   bool _isSpeaking = false;
+  bool _isMonitoringActive = false;
   bool _isDisposed = false;
   Timer? _ttsFallbackTimer;
   Timer? _listeningTimer;
@@ -75,25 +74,25 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
     _flutterTts.awaitSpeakCompletion(false);
     
     _flutterTts.setCompletionHandler(() {
-      if (_isDisposed) return;
+      if (_isDisposed || !_isMonitoringActive || !_isSpeaking) return;
       _isSpeaking = false;
       _handleStepTransition();
     });
 
     _flutterTts.setErrorHandler((msg) {
-      if (_isDisposed) return;
+      if (_isDisposed || !_isMonitoringActive || !_isSpeaking) return;
       _isSpeaking = false;
       _handleStepTransition();
     });
   }
 
   void _handleStepTransition() {
-    if (_isDisposed) return;
+    if (_isDisposed || !_isMonitoringActive) return;
     _ttsFallbackTimer?.cancel();
     _listeningTimer?.cancel();
 
     Future.delayed(const Duration(milliseconds: 500), () {
-      if (_isDisposed) return;
+      if (_isDisposed || !_isMonitoringActive) return;
 
       switch (state.step) {
         case MonitoringStep.greeting:
@@ -114,23 +113,29 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
   }
 
   Future<void> _playBeepAndListen() async {
+    if (_isDisposed || !_isMonitoringActive) return;
+
     try {
       // En Web, la ruta a veces requiere el prefijo 'assets/' explícito dependiendo de audioplayers
       await _audioPlayer.play(AssetSource('audio/beep.mp3'));
     } catch (e) {
       debugPrint("Maya Flow: Audio error (ignoring): $e");
     }
+    if (_isDisposed || !_isMonitoringActive) return;
     startListening();
   }
 
   Future<void> initMonitoring(String apiaryId) async {
     if (_isDisposed) return;
+    _isMonitoringActive = true;
 
     // Solicitar permiso de micrófono antes de iniciar el flujo de voz
     if (!kIsWeb) {
       var micStatus = await Permission.microphone.status;
+      if (_isDisposed || !_isMonitoringActive) return;
       if (micStatus.isDenied) {
         micStatus = await Permission.microphone.request();
+        if (_isDisposed || !_isMonitoringActive) return;
       }
       if (!micStatus.isGranted) {
         state = state.copyWith(
@@ -154,6 +159,7 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
     );
     
     final hivesResult = await beehiveRepo.getBeehivesByApiary(apiaryId);
+    if (_isDisposed || !_isMonitoringActive) return;
     hivesResult.fold(
       (failure) {
         state = state.copyWith(step: MonitoringStep.error, errorMessage: failure.message);
@@ -195,7 +201,7 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
   }
 
   Future<void> _speak(String text) async {
-    if (_isDisposed) return;
+    if (_isDisposed || !_isMonitoringActive) return;
     if (text.trim().isEmpty) {
       _isSpeaking = false;
       _handleStepTransition();
@@ -205,11 +211,12 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
     _isSpeaking = true;
     
     if (_speech.isListening) await _speech.stop();
+    if (_isDisposed || !_isMonitoringActive) return;
     state = state.copyWith(isListening: false);
 
     _ttsFallbackTimer?.cancel();
     _ttsFallbackTimer = Timer(Duration(milliseconds: (text.length * 100).clamp(3500, 15000)), () {
-      if (_isSpeaking && !_isDisposed) {
+      if (_isSpeaking && !_isDisposed && _isMonitoringActive) {
         _isSpeaking = false;
         _handleStepTransition();
       }
@@ -217,40 +224,42 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
 
     try {
       unawaited(_flutterTts.speak(text).catchError((e) {
-        if (_isDisposed) return;
+        if (_isDisposed || !_isMonitoringActive) return;
         _isSpeaking = false;
         _handleStepTransition();
       }));
     } catch (e) {
+      if (_isDisposed || !_isMonitoringActive) return;
       _isSpeaking = false;
       _handleStepTransition();
     }
   }
 
   Future<void> startListening() async {
-    if (state.isListening || _isSpeaking || _isDisposed) return;
+    if (state.isListening || _isSpeaking || _isDisposed || !_isMonitoringActive) return;
 
     if (!_speechInitialized) {
       _speechInitialized = await _speech.initialize(
         onStatus: (val) {
           if (val == 'notListening' || val == 'done') {
             _listeningTimer?.cancel();
-            if (!_isDisposed) state = state.copyWith(isListening: false);
+            if (!_isDisposed && _isMonitoringActive) state = state.copyWith(isListening: false);
           }
         },
         onError: (val) {
           _listeningTimer?.cancel();
-          if (!_isDisposed) state = state.copyWith(isListening: false);
+          if (!_isDisposed && _isMonitoringActive) state = state.copyWith(isListening: false);
         },
       );
     }
 
+    if (_isDisposed || !_isMonitoringActive) return;
     if (_speechInitialized) {
       state = state.copyWith(isListening: true, lastRecognizedWords: "");
 
       _listeningTimer?.cancel();
       _listeningTimer = Timer(const Duration(seconds: _silenceTimeoutSeconds), () {
-        if (_isDisposed) return;
+        if (_isDisposed || !_isMonitoringActive) return;
         if (state.isListening && state.lastRecognizedWords.trim().isEmpty) {
           _handleNoAudio();
         }
@@ -258,7 +267,7 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
 
       await _speech.listen(
         onResult: (val) {
-          if (!_isDisposed) {
+          if (!_isDisposed && _isMonitoringActive) {
             state = state.copyWith(lastRecognizedWords: val.recognizedWords);
             if (val.finalResult) {
               _listeningTimer?.cancel();
@@ -274,7 +283,7 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
   }
 
   void _handleNoAudio() {
-    if (_isDisposed) return;
+    if (_isDisposed || !_isMonitoringActive) return;
     stopListening();
     _speak("No logré escucharte, intenta nuevamente.");
   }
@@ -318,6 +327,7 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
 
   void _loadHiveQuestions(String hiveId) async {
     final result = await mayaRepo.iniciarMonitoreoVoz(hiveId);
+    if (_isDisposed || !_isMonitoringActive) return;
     result.fold(
       (failure) {
         if (!_isDisposed) {
@@ -526,13 +536,16 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
   }
 
   Future<void> _saveAllAnswers() async {
-    if (_isDisposed || state.selectedHive == null) return;
+    final selectedHive = state.selectedHive;
+    if (_isDisposed || selectedHive == null) return;
+    final answers = Map<String, String>.from(state.answers);
+
     state = state.copyWith(step: MonitoringStep.saving);
     await _speak("Guardando respuestas.");
 
     // Mapeo correcto para el backend: el backend usa BatchAnswerItemSchema
     // que requiere: hive_question_id, answer, score (opcional)
-    final respuestas = state.answers.entries.map((e) {
+    final respuestas = answers.entries.map((e) {
       final hiveQuestionId = e.key;
       final valorStr = e.value.toString();
       
@@ -549,12 +562,12 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
       };
     }).toList();
 
-    final result = await mayaRepo.guardarRespuestasVoz(state.selectedHive!.id, respuestas);
+    final result = await mayaRepo.guardarRespuestasVoz(selectedHive.id, respuestas);
     result.fold(
       (failure) async {
         debugPrint("Maya Voz Error al guardar: ${failure.message}");
         await offlineStorage.saveAnswersLocally({
-          'hive_id': state.selectedHive?.id,
+          'hive_id': selectedHive.id,
           'answers': respuestas, // Usamos nombres estándar
           'timestamp': DateTime.now().toIso8601String(),
         });
@@ -725,19 +738,42 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
     return null;
   }
 
+  /// Detiene la voz, el micrófono y los temporizadores al cerrar la vista.
+  Future<void> stopMonitoring() async {
+    if (_isDisposed) return;
+
+    _isMonitoringActive = false;
+    _isSpeaking = false;
+    _ttsFallbackTimer?.cancel();
+    _listeningTimer?.cancel();
+    state = state.copyWith(isListening: false);
+
+    try {
+      await Future.wait<dynamic>([
+        _flutterTts.stop(),
+        _speech.cancel(),
+        _audioPlayer.stop(),
+      ]);
+    } catch (e) {
+      debugPrint("Maya Flow: error al detener audio y micrófono: $e");
+    }
+  }
+
   void stopListening() {
     _listeningTimer?.cancel();
     _speech.stop();
-    if (!_isDisposed) state = state.copyWith(isListening: false);
+    if (!_isDisposed && _isMonitoringActive) state = state.copyWith(isListening: false);
   }
 
   @override
   void dispose() {
+    _isMonitoringActive = false;
+    _isSpeaking = false;
     _isDisposed = true;
     _ttsFallbackTimer?.cancel();
     _listeningTimer?.cancel();
     _flutterTts.stop();
-    _speech.stop();
+    _speech.cancel();
     _audioPlayer.dispose();
     super.dispose();
   }

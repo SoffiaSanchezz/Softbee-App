@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,15 +19,27 @@ class MayaVoicePage extends ConsumerStatefulWidget {
 }
 
 class _MayaVoicePageState extends ConsumerState<MayaVoicePage> {
+  late final VoiceMonitoringController _voiceController;
+
   @override
   void initState() {
     super.initState();
+    _voiceController = ref.read(voiceMonitoringControllerProvider.notifier);
+
     // Solicitar permiso de micrófono y luego iniciar el monitoreo
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _requestMicrophonePermission();
-      ref.read(voiceMonitoringControllerProvider.notifier).initMonitoring(widget.apiaryId);
-      ref.read(voiceMonitoringControllerProvider.notifier).syncOfflineData();
+      if (!mounted) return;
+
+      unawaited(_voiceController.initMonitoring(widget.apiaryId));
+      unawaited(_voiceController.syncOfflineData());
     });
+  }
+
+  @override
+  void dispose() {
+    unawaited(_voiceController.stopMonitoring());
+    super.dispose();
   }
 
   Future<void> _requestMicrophonePermission() async {
