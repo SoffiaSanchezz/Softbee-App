@@ -34,6 +34,14 @@ abstract class QuestionRemoteDataSource {
     required String token,
   });
 
+  /// Propaga a todas las colmenas las preguntas activas del apiario que falten.
+  /// POST /api/v1/questions/apiary/{id}/sync-hives
+  Future<void> syncApiaryHives(
+    String apiaryId,
+    String token, {
+    List<String>? questionIds,
+  });
+
   /// Sincronización add-only idempotente: trae a la colmena las preguntas
   /// ACTIVAS del apiario que falten (sin duplicar ni borrar).
   /// POST /api/v1/questions/hive/{id}/sync-from-apiary
@@ -262,6 +270,26 @@ class QuestionRemoteDataSourceImpl implements QuestionRemoteDataSource {
     } on DioException catch (e) {
       throw Exception(
         e.response?.data['message'] ?? 'Error actualizando pregunta de colmena',
+      );
+    }
+  }
+
+  @override
+  Future<void> syncApiaryHives(
+    String apiaryId,
+    String token, {
+    List<String>? questionIds,
+  }) async {
+    try {
+      await httpClient.post(
+        '/api/v1/questions/apiary/$apiaryId/sync-hives',
+        data: questionIds == null ? null : {'question_ids': questionIds},
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+    } on DioException catch (e) {
+      throw Exception(
+        e.response?.data['message'] ??
+            'Error sincronizando colmenas del apiario',
       );
     }
   }

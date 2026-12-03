@@ -31,6 +31,13 @@ abstract class QuestionRepository {
     int? displayOrder,
   });
 
+  /// Propaga a todas las colmenas las preguntas activas del apiario que falten.
+  /// Si se pasa [questionIds], solo propaga esas preguntas.
+  Future<Either<Failure, void>> syncApiaryHives(
+    String apiaryId, {
+    List<String>? questionIds,
+  });
+
   /// Sincroniza (add-only, idempotente) la colmena con las preguntas activas
   /// del apiario. Devuelve el total tras la sincronización.
   Future<Either<Failure, int>> syncHiveFromApiary(String hiveId);

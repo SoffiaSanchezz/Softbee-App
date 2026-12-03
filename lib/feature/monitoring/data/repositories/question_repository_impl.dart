@@ -362,6 +362,30 @@ class QuestionRepositoryImpl implements QuestionRepository {
   }
 
   @override
+  Future<Either<Failure, void>> syncApiaryHives(
+    String apiaryId, {
+    List<String>? questionIds,
+  }) async {
+    if (!await networkInfo.isConnected) {
+      return Left(
+        CacheFailure('No se pueden sincronizar las colmenas sin conexión'),
+      );
+    }
+    try {
+      final token = await localDataSource.getToken();
+      if (token == null) return const Left(AuthFailure('No token found'));
+      await remoteDataSource.syncApiaryHives(
+        apiaryId,
+        token,
+        questionIds: questionIds,
+      );
+      return const Right(null);
+    } catch (e) {
+      return Left(ServerFailure(e.toString()));
+    }
+  }
+
+  @override
   Future<Either<Failure, int>> syncHiveFromApiary(String hiveId) async {
     if (await networkInfo.isConnected) {
       try {
