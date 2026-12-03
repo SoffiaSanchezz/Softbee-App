@@ -18,6 +18,7 @@ import '../../../beehive/presentation/providers/beehive_providers.dart';
 import '../../../maya/domain/repositories/maya_repository.dart';
 import '../../../maya/presentation/providers/maya_providers.dart';
 import '../../domain/entities/question_model.dart';
+import '../../domain/services/voice_input_parser.dart';
 
 final voiceMonitoringControllerProvider =
     StateNotifierProvider.autoDispose<VoiceMonitoringController, VoiceMonitoringState>((ref) {
@@ -46,6 +47,7 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
   late FlutterTts _flutterTts;
   late AudioPlayer _audioPlayer;
   bool _speechInitialized = false;
+  String _speechLocaleId = 'es-CO';
   bool _isSpeaking = false;
   bool _isMonitoringActive = false;
   bool _isDisposed = false;
@@ -236,50 +238,197 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
   }
 
   Future<void> startListening() async {
-    if (state.isListening || _isSpeaking || _isDisposed || !_isMonitoringActive) return;
+    if (state.isListening ||
+        _isSpeaking ||
+        _isDisposed ||
+        !_isMonitoringActive) {
+      return;
+    }
 
     if (!_speechInitialized) {
       _speechInitialized = await _speech.initialize(
         onStatus: (val) {
           if (val == 'notListening' || val == 'done') {
             _listeningTimer?.cancel();
-            if (!_isDisposed && _isMonitoringActive) state = state.copyWith(isListening: false);
+            if (!_isDisposed && _isMonitoringActive) {
+              state = state.copyWith(isListening: false);
+            }
           }
         },
         onError: (val) {
           _listeningTimer?.cancel();
-          if (!_isDisposed && _isMonitoringActive) state = state.copyWith(isListening: false);
+          if (!_isDisposed && _isMonitoringActive) {
+            state = state.copyWith(isListening: false);
+          }
         },
       );
+
+      if (_speechInitialized) {
+        _speechLocaleId = await _resolveSpeechLocale();
+        debugPrint('Maya Voz: reconocimiento configurado en $_speechLocaleId');
+      }
     }
 
     if (_isDisposed || !_isMonitoringActive) return;
     if (_speechInitialized) {
-      state = state.copyWith(isListening: true, lastRecognizedWords: "");
+      state = state.copyWith(isListening: true, lastRecognizedWords: '');
 
       _listeningTimer?.cancel();
-      _listeningTimer = Timer(const Duration(seconds: _silenceTimeoutSeconds), () {
-        if (_isDisposed || !_isMonitoringActive) return;
-        if (state.isListening && state.lastRecognizedWords.trim().isEmpty) {
-          _handleNoAudio();
-        }
-      });
+      _listeningTimer = Timer(
+        const Duration(seconds: _silenceTimeoutSeconds),
+        () {
+          if (_isDisposed || !_isMonitoringActive) return;
+          if (state.isListening && state.lastRecognizedWords.trim().isEmpty) {
+            _handleNoAudio();
+          }
+        },
+      );
 
       await _speech.listen(
         onResult: (val) {
-          if (!_isDisposed && _isMonitoringActive) {
-            state = state.copyWith(lastRecognizedWords: val.recognizedWords);
-            if (val.finalResult) {
-              _listeningTimer?.cancel();
-              stopListening();
-              _processInput(val.recognizedWords);
-            }
+          if (_isDisposed || !_isMonitoringActive) return;
+
+          final recognizedWords = val.finalResult
+              ? _selectBestTranscript(
+                  val.alternates.map((alternate) => alternate.recognizedWords),
+                )
+              : val.recognizedWords;
+          state = state.copyWith(lastRecognizedWords: recognizedWords);
+
+          if (val.finalResult) {
+            _listeningTimer?.cancel();
+            stopListening();
+            _processInput(recognizedWords);
           }
         },
-        localeId: "es-ES",
-        listenFor: const Duration(seconds: 5),
+        listenOptions: stt.SpeechListenOptions(
+          localeId: _speechLocaleId,
+          listenFor: const Duration(seconds: 8),
+          pauseFor: const Duration(seconds: 2),
+          partialResults: true,
+          cancelOnError: true,
+          onDevice: false,
+          listenMode: stt.ListenMode.confirmation,
+        ),
       );
     }
+  }
+
+  Future<String> _resolveSpeechLocale() async {
+    try {
+      final systemLocale = await _speech.systemLocale();
+      if (systemLocale != null && _isSpanishLocale(systemLocale.localeId)) {
+        return systemLocale.localeId;
+      }
+
+      final locales = await _speech.locales();
+      const preferredLocales = [
+        'es-co',
+        'es-419',
+        'es-mx',
+        'es-us',
+        'es-es',
+      ];
+
+      for (final preferred in preferredLocales) {
+        for (final locale in locales) {
+          if (_normalizeLocaleId(locale.localeId) == preferred) {
+            return locale.localeId;
+          }
+        }
+      }
+
+      for (final locale in locales) {
+        if (_isSpanishLocale(locale.localeId)) return locale.localeId;
+      }
+    } catch (error) {
+      debugPrint(
+        'Maya Voz: no se pudo consultar el idioma del dispositivo: $error',
+      );
+    }
+
+    // La aplicación usa español de Colombia. El reconocedor puede admitirlo
+    // en línea aunque no aparezca entre los idiomas instalados localmente.
+    return 'es-CO';
+  }
+
+  bool _isSpanishLocale(String localeId) {
+    final normalized = _normalizeLocaleId(localeId);
+    return normalized == 'es' || normalized.startsWith('es-');
+  }
+
+  String _normalizeLocaleId(String localeId) {
+    return localeId.toLowerCase().replaceAll('_', '-');
+  }
+
+  String _selectBestTranscript(Iterable<String> alternatives) {
+    final candidates = alternatives
+        .map((alternative) => alternative.trim())
+        .where((alternative) => alternative.isNotEmpty)
+        .toSet()
+        .toList();
+    if (candidates.isEmpty) return '';
+
+    return candidates.firstWhere(
+      _matchesExpectedInput,
+      orElse: () => candidates.first,
+    );
+  }
+
+  bool _matchesExpectedInput(String input) {
+    if (state.step == MonitoringStep.selectHive) {
+      final number = _extractNumber(input);
+      return number != null &&
+          state.availableHives.any((hive) => hive.beehiveNumber == number);
+    }
+
+    if (state.step == MonitoringStep.askingQuestions &&
+        state.currentQuestionIndex < state.questions.length) {
+      final question =
+          state.questions[state.currentQuestionIndex].apiaryQuestion;
+      if (question == null) return false;
+
+      final options = question.opciones
+              ?.map((option) => option.trim())
+              .where((option) => option.isNotEmpty)
+              .toList() ??
+          const <String>[];
+
+      if (_isOptionsType(question.tipoRespuesta) && options.isNotEmpty) {
+        final number = _extractNumber(input);
+        final isValidIndex =
+            number != null && number > 0 && number <= options.length;
+        return isValidIndex ||
+            VoiceInputParser.matchOption(input, options) != null;
+      }
+
+      if (_isNumberType(question.tipoRespuesta)) {
+        final number = _extractNumber(input);
+        if (number == null) return false;
+        final minOk = question.min == null || number >= question.min!;
+        final maxOk = question.max == null || number <= question.max!;
+        return minOk && maxOk;
+      }
+
+      if (_isBooleanType(question.tipoRespuesta)) {
+        return VoiceInputParser.matchOption(input, const ['si', 'no']) != null;
+      }
+    }
+
+    if (state.step == MonitoringStep.askContinuation) {
+      return VoiceInputParser.containsAnyPhrase(input, const [
+        'si',
+        'no',
+        'otra',
+        'continuar',
+        'vale',
+        'terminar',
+        'finalizar',
+        'fin',
+      ]);
+    }
+
+    return true;
   }
 
   void _handleNoAudio() {
@@ -297,11 +446,11 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
     debugPrint("Usuario dijo: $cleaned");
 
     if (state.step == MonitoringStep.selectHive) {
-      _handleHiveSelection(cleaned.toLowerCase());
+      _handleHiveSelection(cleaned);
     } else if (state.step == MonitoringStep.askingQuestions) {
-      _handleAnswer(cleaned.toLowerCase());
+      _handleAnswer(cleaned);
     } else if (state.step == MonitoringStep.askContinuation) {
-      _handleContinuation(cleaned.toLowerCase());
+      _handleContinuation(cleaned);
     }
   }
 
@@ -430,84 +579,124 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
   }
 
   void _askCurrentQuestion() {
-    int index = state.currentQuestionIndex;
+    final index = state.currentQuestionIndex;
     if (index >= state.questions.length) {
       _finishMonitoring();
       return;
     }
 
-    final q = state.questions[index].apiaryQuestion!;
-    String textoVoz = q.texto.trim();
+    final question = state.questions[index].apiaryQuestion!;
+    var speechText = question.texto.trim();
 
-    // Lógica mejorada para leer opciones según el tipo de respuesta
-    if (q.tipoRespuesta.toLowerCase() == 'opciones' || q.tipoRespuesta.toLowerCase() == 'seleccion') {
-      final opcionesTexto = _formatOptionsForSpeech(q.opciones ?? []);
-      if (opcionesTexto.isNotEmpty) {
-        textoVoz += ". Las opciones son: $opcionesTexto.";
+    if (_isOptionsType(question.tipoRespuesta)) {
+      final optionsText = _formatOptionsForSpeech(question.opciones ?? []);
+      if (optionsText.isNotEmpty) {
+        speechText += '. Las opciones son: $optionsText.';
       }
-    } else if (q.tipoRespuesta.toLowerCase() == 'bool' || q.tipoRespuesta.toLowerCase() == 'si_no') {
-      textoVoz += ". Las opciones son sí o no.";
-    } else if (q.tipoRespuesta.toLowerCase() == 'numero' || q.tipoRespuesta.toLowerCase() == 'cantidad') {
-      textoVoz += ". Por favor, dime un número.";
-      if (q.min != null && q.max != null) {
-        textoVoz += " Entre ${q.min} y ${q.max}.";
+    } else if (_isBooleanType(question.tipoRespuesta)) {
+      speechText += '. Las opciones son sí o no.';
+    } else if (_isNumberType(question.tipoRespuesta)) {
+      speechText += '. Por favor, dime un número.';
+      if (question.min != null && question.max != null) {
+        speechText += ' Entre ${question.min} y ${question.max}.';
       }
     }
 
-    _speak(textoVoz);
+    _speak(speechText);
+  }
+
+  bool _isOptionsType(String type) {
+    final normalized = VoiceInputParser.normalize(type);
+    return const {
+      'opciones',
+      'seleccion',
+      'select',
+      'selection',
+    }.contains(normalized);
+  }
+
+  bool _isNumberType(String type) {
+    final normalized = VoiceInputParser.normalize(type);
+    return const {
+      'numero',
+      'cantidad',
+      'number',
+      'numeric',
+    }.contains(normalized);
+  }
+
+  bool _isBooleanType(String type) {
+    final normalized = VoiceInputParser.normalize(type);
+    return const {
+      'bool',
+      'boolean',
+      'booleano',
+      'si no',
+      'yes no',
+    }.contains(normalized);
   }
 
   void _handleAnswer(String input) {
     if (state.currentQuestionIndex >= state.questions.length) return;
-    
+
     final question = state.questions[state.currentQuestionIndex];
-    final q = question.apiaryQuestion!;
-    String processed = input;
-    bool valid = true;
+    final configuredQuestion = question.apiaryQuestion!;
+    var processed = input;
+    var valid = true;
 
-    final opciones = q.opciones?.map((o) => o.trim()).where((o) => o.isNotEmpty).toList() ?? [];
-    final tipo = q.tipoRespuesta.toLowerCase();
-    final esOpciones =
-        tipo == 'opciones' || tipo == 'seleccion' || tipo == 'selección';
-    final esNumero = tipo == 'numero' || tipo == 'cantidad';
+    final options = configuredQuestion.opciones
+            ?.map((option) => option.trim())
+            .where((option) => option.isNotEmpty)
+            .toList() ??
+        const <String>[];
 
-    if (esOpciones && opciones.isNotEmpty) {
-      final numero = _extractNumber(input);
-      if (numero != null && numero > 0 && numero <= opciones.length) {
-        processed = opciones[numero - 1];
+    if (_isOptionsType(configuredQuestion.tipoRespuesta) &&
+        options.isNotEmpty) {
+      final number = _extractNumber(input);
+      if (number != null && number > 0 && number <= options.length) {
+        processed = options[number - 1];
       } else {
-        final match = opciones.firstWhere(
-          (o) => input.toLowerCase().contains(o.toLowerCase()),
-          orElse: () => "",
-        );
-        if (match.isNotEmpty) {
+        final match = VoiceInputParser.matchOption(input, options);
+        if (match != null) {
           processed = match;
         } else {
           valid = false;
         }
       }
-    } else if (esNumero) {
-      final numero = _extractNumber(input);
-      final minOk = q.min == null || (numero != null && numero >= q.min!);
-      final maxOk = q.max == null || (numero != null && numero <= q.max!);
-      if (numero != null && minOk && maxOk) {
-        processed = numero.toString();
+    } else if (_isNumberType(configuredQuestion.tipoRespuesta)) {
+      final number = _extractNumber(input);
+      final minOk = configuredQuestion.min == null ||
+          (number != null && number >= configuredQuestion.min!);
+      final maxOk = configuredQuestion.max == null ||
+          (number != null && number <= configuredQuestion.max!);
+      if (number != null && minOk && maxOk) {
+        processed = number.toString();
+      } else {
+        valid = false;
+      }
+    } else if (_isBooleanType(configuredQuestion.tipoRespuesta)) {
+      final match = VoiceInputParser.matchOption(input, const ['si', 'no']);
+      if (match != null) {
+        processed = match;
       } else {
         valid = false;
       }
     }
 
     if (!valid) {
-      _speak("Respuesta no válida, por favor repítela.");
+      _speak('Respuesta no válida, por favor repítela.');
       return;
     }
 
-    final updatedAnswers = Map<String, String>.from(state.answers)..[question.id] = processed;
+    final updatedAnswers = Map<String, String>.from(state.answers)
+      ..[question.id] = processed;
     state = state.copyWith(
       answers: updatedAnswers,
       currentQuestionIndex: state.currentQuestionIndex + 1,
+      // Mostrar la respuesta corregida y guardar siempre la opción canónica.
+      lastRecognizedWords: processed,
     );
-    
+
     _askCurrentQuestion();
   }
 
@@ -516,8 +705,33 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
   }
 
   void _handleContinuation(String input) {
-    final lower = input.toLowerCase();
-    if (lower.contains("si") || lower.contains("otra") || lower.contains("continuar") || lower.contains("vale")) {
+    final yesOrNo =
+        VoiceInputParser.matchOption(input, const ['si', 'no']);
+    final wantsToFinish =
+        yesOrNo == 'no' ||
+        VoiceInputParser.containsAnyPhrase(input, const [
+          'terminar',
+          'terminemos',
+          'finalizar',
+          'finalizamos',
+          'finalicemos',
+          'fin',
+        ]);
+
+    if (wantsToFinish) {
+      _speak('Entendido. Monitoreo finalizado.');
+      state = state.copyWith(step: MonitoringStep.finished);
+      return;
+    }
+
+    final wantsToContinue =
+        yesOrNo == 'si' ||
+        VoiceInputParser.containsAnyPhrase(input, const [
+          'otra',
+          'continuar',
+          'vale',
+        ]);
+    if (wantsToContinue) {
       state = state.copyWith(
         selectedHive: null,
         questions: const [],
@@ -527,11 +741,8 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
         step: MonitoringStep.selectHive,
       );
       _askForHive();
-    } else if (lower.contains("no") || lower.contains("terminar") || lower.contains("fin")) {
-      _speak("Entendido. Monitoreo finalizado.");
-      state = state.copyWith(step: MonitoringStep.finished);
     } else {
-      _speak("No te entendí. ¿Deseas monitorear otra colmena?");
+      _speak('No te entendí. ¿Deseas monitorear otra colmena?');
     }
   }
 
@@ -551,7 +762,8 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
       
       // Intentar calcular un score básico si es bool
       int score = 0;
-      if (valorStr.toLowerCase() == 'si' || valorStr.toLowerCase() == 'true') {
+      final normalizedValue = VoiceInputParser.normalize(valorStr);
+      if (normalizedValue == 'si' || normalizedValue == 'true') {
         score = 10;
       }
 
@@ -724,18 +936,7 @@ class VoiceMonitoringController extends StateNotifier<VoiceMonitoringState> {
   }
 
   int? _extractNumber(String text) {
-    final Map<String, int> words = {
-      'uno': 1, 'una': 1, 'primero': 1, 'primera': 1,
-      'dos': 2, 'segundo': 2, 'segunda': 2,
-      'tres': 3, 'tercero': 3, 'tercera': 3,
-      'cuatro': 4, 'cinco': 5, 'diez': 10
-    };
-    final match = RegExp(r'\d+').firstMatch(text);
-    if (match != null) return int.tryParse(match.group(0)!);
-    for (var entry in words.entries) {
-      if (text.contains(entry.key)) return entry.value;
-    }
-    return null;
+    return VoiceInputParser.extractInteger(text);
   }
 
   /// Detiene la voz, el micrófono y los temporizadores al cerrar la vista.
